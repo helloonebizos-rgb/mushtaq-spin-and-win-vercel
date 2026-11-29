@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Extract zip to repo root
         run: |
-          unzip -o mushtaq-spin-and-win-vercel-tid-screenshot.zip
+          unzip -o mushtaq-spin-and-win-vercel-tid-screenshot.zip -x ".github/*"
           ls -la
           if [ -d mushtaq-spin-and-win-vercel ]; then
             ls -la mushtaq-spin-and-win-vercel/
@@ -28,11 +28,13 @@ jobs:
             rm -rf mushtaq-spin-and-win-vercel-screenshot
           fi
           rm -f mushtaq-spin-and-win-vercel-tid-screenshot.zip
+          git checkout -- .github/workflows/extract.yml || true
           ls -la
       - name: Commit extracted files
         run: |
           git config user.name "helloonebizos-rgb"
           git config user.email "hello.onebizos@gmail.com"
+          git checkout -- .github/workflows/extract.yml || true
           git add -A
           git status --short
           git commit -m "Add Easypaisa TID back alongside payment screenshot; switch payments to JazzCash only" || echo "nothing to commit"
