@@ -47,7 +47,7 @@ const SHOPIFY_STEPS: { title: string; body: string }[] = [
   },
   {
     title: "4 — Test it like a customer (full checklist)",
-    body: "Open the shop on a phone, tap Spin & Win in the menu, and run the whole journey once: (1) PAY Rs 100 & PLAY opens the payment popup; (2) pay Rs 100 on Easypaisa and submit your details with the payment screenshot — the green “waiting for verification” box appears, never an error; (3) verify it here in the admin page — the player's spin unlocks on its own within a few seconds, no refresh; (4) spin plays smoothly and the result shows; (5) repeat once and Reject instead — the player sees the clear red “payment not received” message; (6) check the VIEW ALL PRODUCTS button opens the shop's All Products page. If every step passes, the game is live and complete.",
+    body: "Open the shop on a phone, tap Spin & Win in the menu, and run the whole journey once: (1) PAY Rs 100 & PLAY opens the payment popup; (2) pay Rs 100 on JazzCash (number, Till ID or QR) and submit your details with the Transaction ID and payment screenshot — the green “waiting for verification” box appears, never an error; (3) verify it here in the admin page — the player's spin unlocks on its own within a few seconds, no refresh; (4) spin plays smoothly and the result shows; (5) repeat once and Reject instead — the player sees the clear red “payment not received” message; (6) check the VIEW ALL PRODUCTS button opens the shop's All Products page. If every step passes, the game is live and complete.",
   },
 ];
 

@@ -1,7 +1,7 @@
 // Spin & Win actions — the controlled winner system lives here, server-side.
 //
 // Rules (owner-set):
-//  - 1 paid spin = Rs 100 via Easypaisa; no payment details, no spin.
+//  - 1 paid spin = Rs 100 via JazzCash; no payment details, no spin.
 //  - A round is 1000 spins. Exactly ONE spin in the round wins a product:
 //    its number is drawn secretly in the 501–1000 range when the round starts.
 //  - Every block of 100 spins hides exactly ONE bonus spin, drawn secretly:
@@ -12,18 +12,19 @@
 //    winning spin.
 //  - Free spins are credited to the player's WhatsApp number and can be
 //    played without paying again.
-//  - A payment screenshot (a photo of the Rs 100 payment) is the
-//    payment proof, and each screenshot buys exactly one spin — a
-//    screenshot already used (or already consumed by a verified
-//    payment) is rejected. A typed Transaction ID is NOT accepted:
-//    Easypaisa gives the sender and the receiver different IDs for
-//    the same payment, so a TID can never be matched. Default mode
-//    is manual verification: the player's first spin attempt with a
-//    screenshot is recorded in payment_attempts and waits until the
-//    owner confirms the real payment in the admin panel; only then
-//    does that payment unlock its one spin. The owner can switch to
-//    "auto" mode (format + uniqueness checks only) from the admin
-//    panel.
+//  - A payment screenshot (a photo of the Rs 100 payment) AND the
+//    10 to 12-digit JazzCash Transaction ID are the payment proof, and
+//    each screenshot / TID buys exactly one spin — a screenshot or
+//    TID already used (or already consumed by a verified payment)
+//    is rejected. A TID alone can never be matched: JazzCash gives
+//    the sender and the receiver different IDs for the same payment,
+//    so the screenshot is the proof the owner checks and the TID is
+//    kept on record beside it. Default mode is manual verification:
+//    the player's first spin attempt with TID + screenshot is
+//    recorded in payment_attempts and waits until the owner confirms
+//    the real payment in the admin panel; only then does that payment
+//    unlock its one spin. The owner can switch to "auto" mode
+//    (format + uniqueness checks only) from the admin panel.
 //  - Players never see the round system: the public state exposes only
 //    recent winners, never spin counts, positions or odds.
 
@@ -216,6 +217,7 @@ const spinRow = z.object({
   email: z.string().nullable(),
   address: z.string(),
   easypaisa_tid: z.string().nullable(),
+  payment_method: z.string().nullable(),
   payment_screenshot: z.string().nullable(),
   is_free_spin: z.boolean(),
   result: z.string(),
@@ -234,6 +236,7 @@ const paymentAttemptRow = z.object({
   email: z.string().nullable(),
   address: z.string(),
   easypaisa_tid: z.string().nullable(),
+  payment_method: z.string().nullable(),
   payment_screenshot: z.string().nullable(),
   status: z.string(),
   created_at: z.string(),
@@ -249,6 +252,7 @@ function toPaymentAttemptRow(r: typeof schema.paymentAttempts.$inferSelect): Pay
     email: r.email,
     address: r.address,
     easypaisa_tid: r.easypaisaTid,
+    payment_method: r.paymentMethod,
     payment_screenshot: r.paymentScreenshot,
     status: r.status,
     created_at: r.createdAt.toISOString(),
@@ -265,6 +269,7 @@ function toSpinRow(r: typeof schema.spins.$inferSelect): SpinRow {
     email: r.email,
     address: r.address,
     easypaisa_tid: r.easypaisaTid,
+    payment_method: r.paymentMethod,
     payment_screenshot: r.paymentScreenshot,
     is_free_spin: r.isFreeSpin,
     result: r.result,
@@ -357,12 +362,13 @@ export const Actions = {
 
   spin: defineAction({
     description:
-      "Plays one spin for a player who paid Rs 100 on Easypaisa (payment screenshot required) or who spends a free spin. The server decides the outcome under the controlled winner system and records the player's details for gift dispatch. In manual verification mode an unverified payment does not spin: the attempt is recorded for the owner and the action returns result \"payment_pending\" (a friendly waiting state, not an error).",
+      "Plays one spin for a player who paid Rs 100 on JazzCash (10 to 12-digit Transaction ID + payment screenshot required) or who spends a free spin. The server decides the outcome under the controlled winner system and records the player's details for gift dispatch. In manual verification mode an unverified payment does not spin: the attempt is recorded for the owner and the action returns result \"payment_pending\" (a friendly waiting state, not an error).",
     request: z.object({
       player_name: z.string().trim().min(2).max(60),
       whatsapp: z.string().trim().min(10).max(20),
       email: z.string().trim().email().max(120),
       address: z.string().trim().min(8).max(300),
+      easypaisa_tid: z.string().trim().max(40).optional(),
       payment_screenshot: z.string().trim().max(700000).optional(),
       use_free_spin: z.boolean().default(false),
     }),
@@ -386,12 +392,31 @@ export const Actions = {
         .from(schema.freeSpinCredits)
         .where(eq(schema.freeSpinCredits.whatsapp, args.whatsapp));
       let verifiedAttemptId: number | null = null;
+      let verifiedTid: string | null = null;
+      let tid: string | null = null;
+      // JazzCash is the only payment method now, so every paid spin
+      // is recorded as such.
+      const paymentMethod: string | null = args.use_free_spin ? null : "jazzcash";
       let screenshot: { dataUrl: string; hash: string } | null = null;
       if (args.use_free_spin) {
         if (!creditRows[0] || creditRows[0].balance < 1) {
-          throw new Error("This number has no free spin available. Please send Rs 100 on Easypaisa first, then play.");
+          throw new Error("This number has no free spin available. Please send Rs 100 on JazzCash first, then play.");
         }
       } else {
+        // Both proofs are required for a paid spin: the 10 to 12-digit
+        // JazzCash Transaction ID and the payment screenshot.
+        // (Free spins need neither.) The TID is normalised the same
+        // way it always was — spaces and dashes stripped — then it
+        // must be 10 to 12 digits (JazzCash TIDs are 10 digits;
+        // Easypaisa-era ones were 11).
+        const rawTid = typeof args.easypaisa_tid === "string" ? args.easypaisa_tid.trim() : "";
+        if (rawTid.length > 40) throw new Error("Invalid Transaction ID.");
+        tid = rawTid.replace(/[\s-]/g, "");
+        if (!/^\d{10,12}$/.test(tid)) {
+          throw new Error(
+            "Please enter your JazzCash Transaction ID — the 10 to 12-digit TID from your payment SMS.",
+          );
+        }
         // The screenshot is the payment proof: required, a real photo,
         // and at most 500 KB. The client compresses before sending;
         // the server enforces the same limits so a forged request
@@ -412,6 +437,31 @@ export const Actions = {
         if (dup && dup.whatsapp === args.whatsapp && dup.status === "used") {
           throw new Error("This payment has already been used — each payment gives only one spin. Please make a new payment and send its new screenshot.");
         }
+        // One TID = one spin, ever — and a TID belongs to the
+        // WhatsApp number that first submitted it.
+        const tidUsedRows = await db
+          .select()
+          .from(schema.spins)
+          .where(eq(schema.spins.easypaisaTid, tid))
+          .limit(1);
+        if (tidUsedRows[0]) {
+          throw new Error(
+            "This Transaction ID has already been used — each TID gives only ONE spin. Please make a new payment and enter its new TID.",
+          );
+        }
+        const tidElsewhereRows = await db
+          .select()
+          .from(schema.paymentAttempts)
+          .where(eq(schema.paymentAttempts.easypaisaTid, tid))
+          .limit(1);
+        const tidElsewhere = tidElsewhereRows.find(
+          (r) => r.status === "pending" || r.status === "verified",
+        );
+        if (tidElsewhere && tidElsewhere.whatsapp !== args.whatsapp) {
+          throw new Error(
+            "This Transaction ID was submitted with a different WhatsApp number. Please enter the same WhatsApp number you used when you submitted the payment, or make a new payment and use its new TID.",
+          );
+        }
         if (state.tidVerification === "manual") {
           // One number, one waiting payment: the latest attempt for
           // this number decides what happens next. Whether the
@@ -429,7 +479,15 @@ export const Actions = {
           if (attempt && sameShot) {
             if (attempt.status === "pending") {
               // Still waiting for the owner — same friendly waiting
-              // result, never a red error.
+              // result, never a red error. If the player corrected
+              // the TID, keep the corrected one on the pending
+              // attempt.
+              if (attempt.easypaisaTid !== tid) {
+                await db
+                  .update(schema.paymentAttempts)
+                  .set({ easypaisaTid: tid })
+                  .where(eq(schema.paymentAttempts.id, attempt.id));
+              }
               return {
                 result: "payment_pending",
                 symbols: [],
@@ -443,6 +501,7 @@ export const Actions = {
             }
             if (attempt.status === "verified") {
               verifiedAttemptId = attempt.id;
+              verifiedTid = attempt.easypaisaTid || tid;
             } else if (attempt.status === "used") {
               throw new Error("This payment has already been used — each payment gives only one spin. Please make a new payment and send its new screenshot.");
             } else if (attempt.status === "rejected") {
@@ -450,11 +509,11 @@ export const Actions = {
             }
           } else if (attempt && attempt.status === "pending") {
             // A different screenshot while one is still waiting: the
-            // player corrected the proof — replace it on the pending
-            // attempt instead of opening a second one.
+            // player corrected the proof — replace it (and the TID)
+            // on the pending attempt instead of opening a second one.
             await db
               .update(schema.paymentAttempts)
-              .set({ paymentScreenshot: screenshot.dataUrl, screenshotHash: screenshot.hash })
+              .set({ paymentScreenshot: screenshot.dataUrl, screenshotHash: screenshot.hash, easypaisaTid: tid })
               .where(eq(schema.paymentAttempts.id, attempt.id));
             return {
               result: "payment_pending",
@@ -470,11 +529,12 @@ export const Actions = {
             // The payment for this number is already verified — the
             // spin unlocks with it.
             verifiedAttemptId = attempt.id;
+            verifiedTid = attempt.easypaisaTid || tid;
           } else {
             // No usable attempt: none yet, or the last payment was
-            // used or rejected. Record this screenshot as a new
-            // payment and wait for the owner. This is a normal
-            // waiting state, NOT an error — it returns a
+            // used or rejected. Record this payment (TID + screenshot)
+            // as a new payment and wait for the owner. This is a
+            // normal waiting state, NOT an error — it returns a
             // "payment_pending" result so the page shows a friendly
             // green waiting box instead of a red error.
             await db.insert(schema.paymentAttempts).values({
@@ -482,6 +542,8 @@ export const Actions = {
               whatsapp: args.whatsapp,
               email: args.email,
               address: args.address,
+              easypaisaTid: tid,
+              paymentMethod,
               paymentScreenshot: screenshot.dataUrl,
               screenshotHash: screenshot.hash,
               status: "pending",
@@ -510,6 +572,8 @@ export const Actions = {
               whatsapp: args.whatsapp,
               email: args.email,
               address: args.address,
+              easypaisaTid: tid,
+              paymentMethod,
               paymentScreenshot: screenshot.dataUrl,
               screenshotHash: screenshot.hash,
               status: "verified",
@@ -560,7 +624,8 @@ export const Actions = {
           whatsapp: args.whatsapp,
           email: args.email,
           address: args.address,
-          easypaisaTid: null,
+          easypaisaTid: args.use_free_spin ? null : (verifiedTid ?? tid),
+          paymentMethod: args.use_free_spin ? null : paymentMethod,
           paymentScreenshot: args.use_free_spin ? null : (screenshot?.dataUrl ?? null),
           paymentAttemptId: args.use_free_spin ? null : verifiedAttemptId,
           isFreeSpin: args.use_free_spin,
@@ -782,7 +847,7 @@ export const Actions = {
   }),
 
   adminVerifyPayment: defineAction({
-    description: "Owner action (requires the admin PIN): marks one pending payment attempt as verified after the owner confirms the real Easypaisa payment, so that player's payment unlocks its one spin.",
+    description: "Owner action (requires the admin PIN): marks one pending payment attempt as verified after the owner confirms the real JazzCash payment, so that player's payment unlocks its one spin.",
     request: z.object({
       pin: z.string().min(1).max(12),
       attempt_id: z.number().int().positive(),
@@ -840,7 +905,7 @@ export const Actions = {
   }),
 
   adminRejectPayment: defineAction({
-    description: "Owner action (requires the admin PIN): marks one pending payment attempt as rejected when the owner cannot find that payment's Rs 100 in Easypaisa. The row is kept on record (never deleted) and the player sees a clear not-verified message for that payment.",
+    description: "Owner action (requires the admin PIN): marks one pending payment attempt as rejected when the owner cannot find that payment's Rs 100 in JazzCash. The row is kept on record (never deleted) and the player sees a clear not-verified message for that payment.",
     request: z.object({
       pin: z.string().min(1).max(12),
       attempt_id: z.number().int().positive(),

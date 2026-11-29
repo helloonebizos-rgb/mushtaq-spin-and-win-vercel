@@ -46,7 +46,8 @@ names — only copy what changed. Delete the old hashed
 - 106 products, 1 product winner per 1000 spins, bonus every 100
   spins, manual payment verification, admin PIN login.
 - Payment proof is a **payment screenshot** (photo of the Rs 100
-  payment) — never a typed TID: Easypaisa gives the sender and the
+  payment) **and the 10 to 12-digit JazzCash Transaction ID** — a TID
+  alone can never be matched: JazzCash gives the sender and the
   receiver different Transaction IDs for the same payment.
 - Keep the lag-fix measures: 12-photo spin pool preloaded once,
   compositor-only animations, no live blur filter.

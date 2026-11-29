@@ -2,6 +2,67 @@
 
 Date: 2026-11-29
 
+## Update 2 (same day): Easypaisa is OUT — JazzCash only
+
+The owner switched the payment method to JazzCash only. The player
+popup now shows **only JazzCash**: number **03249887527**, Till ID
+**981786438** (both with Copy buttons) and the QR code cropped from
+the owner's JazzCash/Raast poster — the QR square only, no poster
+text or yellow background (verified: the cropped QR decodes to the
+Raast payload for Muhammad Shop, account 03249887527, Till ID
+981786438). The old Easypaisa number appears nowhere players can
+see it.
+
+- TID rule is now **10 to 12 digits** (JazzCash TIDs are 10 digits;
+  11- and 12-digit TIDs still accepted). TID + screenshot are both
+  still required; SUBMIT PAYMENT stays gated until everything is
+  filled.
+- Payment method is stored on every attempt and spin
+  (`payment_method`, migration **0008** — run it in Supabase; the
+  code tolerates a database without it, like migration 0007).
+  The admin pending list shows a **JazzCash badge** above the TID
+  box; the TID box is now labelled "TID:" (old Easypaisa-era rows
+  keep their method blank and show their TID the same way).
+- Tests: `npm test` **87 passed, 0 failed**; `node
+  test/missing-columns-test.mjs` **12 passed, 0 failed**. New
+  checks: 10-digit TID accepted end to end, 13-digit TID rejected,
+  admin pending carries the JazzCash method, admin entries carry it
+  too, pre-0007/pre-0008 database still records, verifies and plays
+  payments (method simply not stored). Rebuilt frontend bundle
+  `assets/index-v7bjnnrr.js` + QR asset
+  `assets/jazzcash-qr-bg1ppk8t.png`; fresh rebuild byte-identical
+  to `public/`.
+
+## Update (same day): the TID is back — BOTH proofs now
+
+The owner asked for the Easypaisa Transaction ID back alongside the
+screenshot. A paid spin now requires **both**: the 11-digit TID (typed,
+spaces/dashes stripped, exactly 11 digits, same validation as the old
+TID version) **and** the payment screenshot. SUBMIT PAYMENT stays
+dimmed until TID + screenshot + name, WhatsApp, email and address are
+all filled; the server rejects a submission missing either one (400).
+
+- Server (`api/lib/actions-logic.js`, mirrored in
+  `frontend/server/src/actions.ts`): TID validated in `spin()`,
+  stored on `payment_attempts.easypaisa_tid` and on the `spins` row
+  (the column already existed and is nullable — no new migration).
+  One TID = one spin, ever, and a TID belongs to the WhatsApp number
+  that first submitted it — same rules as the screenshot. A corrected
+  TID/screenshot while a payment is pending updates the pending
+  attempt instead of opening a second one. Free spins need neither.
+- Player popup: "Easypaisa Transaction ID (TID)" input sits above
+  the screenshot upload.
+- Admin: the Payment Verification list shows an "Easypaisa TID"
+  box above each screenshot thumbnail (dash if a row has none);
+  winners and entries lists show the TID line beside the screenshot.
+- Tests: `npm test` **82 passed, 0 failed** (was 76); `node
+  test/missing-columns-test.mjs` **10 passed, 0 failed** (was 9).
+  New checks: no-TID → 400, short TID → 400, same TID reused →
+  "already been used", same TID from another number → rejected,
+  admin pending carries both TID and screenshot, admin entries carry
+  their TIDs. Rebuilt frontend bundle `assets/index-7r2msh3n.js`
+  (CSS hash unchanged); fresh rebuild byte-identical to `public/`.
+
 ## Why
 
 Easypaisa shows the sender and the receiver **different Transaction

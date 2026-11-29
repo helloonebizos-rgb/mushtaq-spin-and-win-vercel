@@ -6,6 +6,7 @@ import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { PRODUCTS } from "./products";
 import { sfx } from "./sound";
+import jazzcashQr from "./assets/jazzcash-qr.png";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -37,7 +38,8 @@ function storeRemove(key: string) {
   }
 }
 
-const EASYPAISA_NUMBER = "03204188091";
+const JAZZCASH_NUMBER = "03249887527";
+const JAZZCASH_TILL_ID = "981786438";
 // The shop's All Products page — Shopify's standard catalog route
 // (/collections/all) on the owner's own store, the same page the
 // shop's "View All" buttons open. Every product a player can win is
@@ -527,8 +529,12 @@ export function App() {
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [screenshotBusy, setScreenshotBusy] = useState(false);
   const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+  // The 10 to 12-digit JazzCash Transaction ID, typed by the player next to
+  // the screenshot — both proofs are required for a paid spin.
+  const [tid, setTid] = useState("");
+  const tidValid = /^\d{10,12}$/.test(tid.replace(/[\s-]/g, ""));
   const [formError, setFormError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
 
   // Pay-first flow state. The spin starts LOCKED: the main button says
   // "PAY Rs 100 & PLAY" and opens the payment popup. Submitting the popup
@@ -692,6 +698,7 @@ export function App() {
     setAwaitingVerification(false);
     storeRemove("sw_pending_payment");
     setScreenshot(null);
+    setTid("");
     setVerifiedPayment(false);
     setRejectedNotice(false);
     setFormError(null);
@@ -733,6 +740,7 @@ export function App() {
         whatsapp: whatsapp.trim(),
         email: email.trim(),
         address: address.trim(),
+        easypaisa_tid: vars.useFree ? undefined : tid.replace(/[\s-]/g, ""),
         payment_screenshot: vars.useFree ? undefined : (screenshot ?? undefined),
         use_free_spin: vars.useFree,
       }),
@@ -787,19 +795,21 @@ export function App() {
   }
 
   // The submit button stays disabled until every field is filled AND
-  // the payment screenshot is attached — the button visibly dims
-  // (disabled:opacity-50) so the player can see it is not ready yet.
-  // The server enforces the same rule, so a forged request without a
-  // screenshot can never create a payment either.
+  // the 11-digit TID is entered AND the payment screenshot is attached
+  // — the button visibly dims (disabled:opacity-50) so the player can
+  // see it is not ready yet. The server enforces the same rule, so a
+  // forged request without TID or screenshot can never create a
+  // payment either.
   const payFormReady =
     name.trim().length >= 2 &&
     whatsapp.trim().length >= 10 &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) &&
     address.trim().length >= 8 &&
+    tidValid &&
     screenshot !== null &&
     !screenshotBusy;
 
-  function validateDetails(needScreenshot: boolean): boolean {
+  function validateDetails(needProof: boolean): boolean {
     if (name.trim().length < 2) {
       setFormError("Please enter your full name.");
       return false;
@@ -816,7 +826,11 @@ export function App() {
       setFormError("Please enter your full address — your gift will be delivered there if you win.");
       return false;
     }
-    if (needScreenshot && screenshot === null) {
+    if (needProof && !tidValid) {
+      setFormError("Please enter your 10 to 12-digit JazzCash Transaction ID — the TID from your payment SMS.");
+      return false;
+    }
+    if (needProof && screenshot === null) {
       setFormError("Please add a screenshot of your Rs 100 payment — a photo of the payment confirmation. No screenshot, no spin.");
       return false;
     }
@@ -871,7 +885,7 @@ export function App() {
     setFormError(null);
     if (!validateDetails(false)) return;
     if (balance < 1) {
-      setFormError("This number has no free spin available. Please pay Rs 100 on Easypaisa to play.");
+      setFormError("This number has no free spin available. Please pay Rs 100 on JazzCash to play.");
       return;
     }
     setMessage(null);
@@ -994,29 +1008,29 @@ export function App() {
     );
   }
 
-  async function copyNumber() {
+  async function copyText(text: string, key: string) {
     // Clipboard API first; inside an embedded frame (Shopify) it can be
     // blocked, so fall back to the classic select-and-copy path before
     // giving up — the player must always be able to grab the number.
     try {
-      await navigator.clipboard.writeText(EASYPAISA_NUMBER);
-      setCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
     } catch {
       try {
         const ta = document.createElement("textarea");
-        ta.value = EASYPAISA_NUMBER;
+        ta.value = text;
         ta.style.position = "fixed";
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
         const ok = document.execCommand("copy");
         document.body.removeChild(ta);
-        setCopied(ok);
+        setCopied(ok ? key : null);
       } catch {
-        setCopied(false);
+        setCopied(null);
       }
     }
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(null), 2000);
   }
 
   const inputCls =
@@ -1176,7 +1190,7 @@ export function App() {
             <div className="pop-in mt-3 rounded-xl border border-emerald-400/60 bg-emerald-950/80 px-4 py-3 text-center text-emerald-100" role="status">
               <p className="text-sm font-bold sm:text-base">✅ Payment received — waiting for verification</p>
               <p className="mt-1 text-xs leading-relaxed opacity-90 sm:text-sm">
-                Our team is checking your Rs 100 payment on Easypaisa. The moment it is verified, your spin unlocks here automatically — no refresh needed.
+                Our team is checking your Rs 100 payment on JazzCash. The moment it is verified, your spin unlocks here automatically — no refresh needed.
               </p>
               {paymentStatus.isError && (
                 <p className="mt-1 text-xs leading-relaxed text-amber-200">
@@ -1210,7 +1224,7 @@ export function App() {
             <div className="pop-in mt-3 rounded-xl border border-rose-400 bg-rose-950 px-4 py-3 text-center text-rose-100" role="alert">
               <p className="text-sm font-bold sm:text-base">❌ Payment not received</p>
               <p className="mt-1 text-xs leading-relaxed opacity-90 sm:text-sm">
-                Your payment could not be verified — we did not receive an Rs 100 payment. Please check your Easypaisa payment and try again with the correct screenshot, or make a new payment.
+                Your payment could not be verified — we did not receive an Rs 100 payment. Please check your JazzCash payment and try again with the correct screenshot, or make a new payment.
               </p>
             </div>
           )}
@@ -1297,19 +1311,30 @@ export function App() {
 
             {payMode === "pay" && (
               <div className="mt-4 rounded-xl border border-[var(--accent)]/50 bg-[var(--surface-2)] p-4">
-                <p className="text-sm font-bold">Step 1 — Send Rs 100 on Easypaisa</p>
+                <p className="text-sm font-bold">Step 1 — Send Rs 100 on JazzCash</p>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
-                  <span className="text-2xl font-black tracking-wider text-[var(--accent-bright)]">{EASYPAISA_NUMBER}</span>
-                  <button type="button" onClick={copyNumber} aria-label="Copy the Easypaisa number" className="rounded-lg border border-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[var(--accent-bright)] active:scale-95">
-                    {copied ? "✓ Copied" : "Copy Number"}
+                  <span className="text-2xl font-black tracking-wider text-[var(--accent-bright)]">{JAZZCASH_NUMBER}</span>
+                  <button type="button" onClick={() => void copyText(JAZZCASH_NUMBER, "number")} aria-label="Copy the JazzCash number" className="rounded-lg border border-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[var(--accent-bright)] active:scale-95">
+                    {copied === "number" ? "✓ Copied" : "Copy Number"}
                   </button>
                 </div>
-                <p className="mt-1 text-xs text-[var(--dim)]">Easypaisa — Mushtaq &amp; Sons • No payment, no spin.</p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <span className="text-sm text-[var(--dim)]">Till ID:</span>
+                  <span className="text-lg font-black tracking-widest text-[var(--text)]">{JAZZCASH_TILL_ID}</span>
+                  <button type="button" onClick={() => void copyText(JAZZCASH_TILL_ID, "till")} aria-label="Copy the Till ID" className="rounded-lg border border-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-bright)] active:scale-95">
+                    {copied === "till" ? "✓ Copied" : "Copy Till ID"}
+                  </button>
+                </div>
+                <div className="mt-3 flex flex-col items-center">
+                  <img src={jazzcashQr} alt="JazzCash QR code — scan to pay Rs 100" className="h-44 w-44 rounded-xl border border-[var(--border)] bg-white p-1.5" />
+                  <p className="mt-2 text-center text-xs text-[var(--dim)]">Scan with JazzCash or any bank app</p>
+                </div>
+                <p className="mt-2 text-xs text-[var(--dim)]">JazzCash — Mushtaq &amp; Sons • No payment, no spin.</p>
               </div>
             )}
 
             <p className="mt-4 text-sm font-bold">
-              {payMode === "free" ? "Your details" : "Step 2 — Your details & payment screenshot"}
+              {payMode === "free" ? "Your details" : "Step 2 — Your details, TID & payment screenshot"}
             </p>
             <p className="text-xs text-[var(--dim)]">
               If you win, your gift is dispatched to these details — they come straight to us.
@@ -1337,6 +1362,15 @@ export function App() {
                 <label htmlFor="player-address" className="text-sm font-medium">Full address (for gift delivery)</label>
                 <textarea id="player-address" {...FIELDS.spin.address} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="House / street / area, city" rows={2} className={inputCls} />
               </div>
+              {payMode === "pay" && (
+                <div>
+                  <label htmlFor="player-tid" className="text-sm font-medium">JazzCash Transaction ID (TID)</label>
+                  <input id="player-tid" {...FIELDS.spin.easypaisa_tid} value={tid} onChange={(e) => setTid(e.target.value)} placeholder="10–12 digit TID from your payment SMS" inputMode="numeric" autoComplete="off" className={inputCls} />
+                  <p className="mt-1 text-[11px] text-[var(--dim)]">
+                    The 10 to 12-digit Transaction ID from your JazzCash payment SMS — our team checks it together with your screenshot.
+                  </p>
+                </div>
+              )}
               {payMode === "pay" && (
                 <div>
                   <label htmlFor="player-screenshot" className="text-sm font-medium">Payment screenshot</label>
@@ -1382,7 +1416,7 @@ export function App() {
                     </button>
                   )}
                   <p className="mt-1 text-[11px] text-[var(--dim)]">
-                    Take a photo or choose one from your gallery — the screenshot of your Rs 100 Easypaisa payment showing the amount and the sender. Our team verifies your payment from this photo — then your spin unlocks. Each payment works for one spin only.
+                    Take a photo or choose one from your gallery — the screenshot of your Rs 100 JazzCash payment showing the amount and the sender. Our team verifies your payment from this photo — then your spin unlocks. Each payment works for one spin only.
                   </p>
                 </div>
               )}
@@ -1399,7 +1433,7 @@ export function App() {
                 <div className="pop-in mt-4 rounded-xl border border-emerald-400/60 bg-emerald-950/80 px-4 py-3 text-center text-emerald-100" role="status">
                   <p className="text-sm font-bold sm:text-base">✅ Payment received — waiting for verification</p>
                   <p className="mt-1 text-xs leading-relaxed opacity-90 sm:text-sm">
-                    Your name, number, email, address and payment screenshot have been sent to our team. We are checking your Rs 100 payment on Easypaisa — the moment it is verified, this popup closes and your SPIN unlocks automatically. No refresh needed — please keep this page open.
+                    Your name, number, email, address, Transaction ID and payment screenshot have been sent to our team. We are checking your Rs 100 payment on JazzCash — the moment it is verified, this popup closes and your SPIN unlocks automatically. No refresh needed — please keep this page open.
                   </p>
                   {paymentStatus.isError && (
                     <p className="mt-1 text-xs leading-relaxed text-amber-200">
@@ -1440,7 +1474,7 @@ export function App() {
                   </button>
                   {!payFormReady && !busy && (
                     <p className="mt-2 text-center text-xs leading-relaxed text-[var(--dim)]" role="status">
-                      Fill in all details and add your payment screenshot — then the button lights up.
+                      Fill in all details, your 10 to 12-digit TID and your payment screenshot — then the button lights up.
                     </p>
                   )}
                   {busy && slowBusy && (

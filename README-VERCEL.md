@@ -5,14 +5,15 @@ way — GitHub + Vercel, exactly like OneBiz — with the database on
 Supabase Postgres. **No card is needed anywhere**: Vercel Hobby is
 free without a card, and Supabase's free tier is free without a card.
 
-- Game: `GET /` — 3-reel slot machine, Rs 100 per spin via Easypaisa
-  **03204188091**, payment-screenshot proof, manual owner verification by default.
+- Game: `GET /` — 3-reel slot machine, Rs 100 per spin via JazzCash
+  **03249887527** (Till ID **981786438**, QR), 10 to 12-digit Transaction ID + payment-screenshot proof, manual owner verification by default.
 - Admin: `GET /admin.html` — separate page, PIN-gated, never linked
   from the game page. Give its URL only to the owner.
 - Health check: `GET /health` returns `{"ok": true}`.
 - The controlled winner system (1 product win per 1000 spins, 1 bonus
-  per 100-spin block), free-spin credits, payment-screenshot proof
-  (one screenshot = one spin, same screenshot cannot pay twice) and
+  per 100-spin block), free-spin credits, TID + payment-screenshot proof
+  (one TID = one spin and one screenshot = one spin, the same TID or
+  screenshot cannot pay twice) and
   the 5-wrong-PIN = 10-minute lockout all run server-side, inside real
   Postgres transactions.
 - All 106 products are included (`public/assets/`, `api/lib/catalog.js`).
@@ -33,7 +34,7 @@ free without a card, and Supabase's free tier is free without a card.
 
 The game logic (`api/lib/actions-logic.js`) is a faithful port of the
 standalone `server.js`: same validation (name 2–60, WhatsApp 10–20,
-email, address 8–300, payment screenshot (JPEG/PNG data URL, max
+email, address 8–300, 10 to 12-digit JazzCash TID, payment screenshot (JPEG/PNG data URL, max
 500 KB decoded), PIN 6–12), same error
 messages, same rules. The only real differences are `async/await`,
 `$1`-style query parameters, and `Number()` coercions for Postgres
@@ -157,12 +158,13 @@ first successful deploy:
 1. Open the Shopify **Spin & Win** page on a phone: machine, bulbs,
    lever and PAY button render; page is fast, no horizontal scroll.
 2. Tap **PAY Rs 100 & PLAY** → the payment popup opens with the
-   Easypaisa number **03204188091** and a working Copy Number button.
-3. Submit a real Rs 100 payment's details with its payment screenshot → the green
+   JazzCash number **03249887527**, Till ID **981786438**, the QR code
+   and working Copy buttons.
+3. Submit a real Rs 100 payment's details with its 10 to 12-digit TID and payment screenshot → the green
    "Payment received — waiting for verification" box appears.
 4. In the admin page (PIN), the payment appears at the top of the
-   Payment Verification queue with name, WhatsApp, email, address
-   and the screenshot thumbnail (tap to open full size).
+   Payment Verification queue with name, WhatsApp, email, address,
+   the JazzCash badge, the TID box and the screenshot thumbnail (tap to open full size).
 5. Tap **Verify** → within about 6 seconds the player's popup closes
    by itself and the button becomes **SPIN NOW** — no refresh.
 6. Tap **SPIN NOW** → the reels spin with sound and land on the

@@ -286,7 +286,7 @@ export function AdminPanel({ standalone = false }: { standalone?: boolean }) {
                 </span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-emerald-100/75">
-                When a player pays and submits their name, WhatsApp, email, address and payment screenshot, it all arrives here, right at the top. Check the screenshot against the Rs 100 in your own Easypaisa account — amount, time and sender number must match: if the payment arrived, tap <span className="font-bold text-emerald-100">Verify</span> (that player&apos;s spin unlocks); if no payment arrived, tap <span className="font-bold text-emerald-100">Reject</span>.
+                When a player pays and submits their name, WhatsApp, email, address, Transaction ID and payment screenshot, it all arrives here, right at the top. Check the screenshot and TID against the Rs 100 in your own JazzCash account — amount, time and sender number must match: if the payment arrived, tap <span className="font-bold text-emerald-100">Verify</span> (that player&apos;s spin unlocks); if no payment arrived, tap <span className="font-bold text-emerald-100">Reject</span>.
               </p>
 
               {pendingPayments.isPending && <p className="mt-2 text-sm text-emerald-100/80">Loading the verification list…</p>}
@@ -323,6 +323,14 @@ export function AdminPanel({ standalone = false }: { standalone?: boolean }) {
                       <br />
                       {fmtTime(p.created_at)} — as soon as you tap Verify, this player&apos;s spin unlocks.
                     </p>
+                    <div className="mt-2 rounded-lg border border-[var(--border)] bg-black/30 px-2.5 py-1.5 text-xs">
+                      {p.payment_method ? (
+                        <span className="mr-2 inline-block rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-black text-black">
+                          {p.payment_method === "jazzcash" ? "JazzCash" : p.payment_method === "easypaisa" ? "Easypaisa" : p.payment_method}
+                        </span>
+                      ) : null}
+                      TID: <span className="font-bold text-[var(--text)]">{p.easypaisa_tid ?? "—"}</span>
+                    </div>
                     {p.payment_screenshot ? (
                       <a
                         href={p.payment_screenshot}
@@ -342,7 +350,7 @@ export function AdminPanel({ standalone = false }: { standalone?: boolean }) {
                       </a>
                     ) : (
                       <p className="mt-2 text-xs text-amber-200">
-                        No screenshot on record for this payment (submitted before screenshots were required, or the database migration has not run yet) — check the Rs 100 in your Easypaisa account by amount, time and sender number.
+                        No screenshot on record for this payment (submitted before screenshots were required, or the database migration has not run yet) — check the Rs 100 in your JazzCash account by amount, time and sender number.
                       </p>
                     )}
                     <div className="mt-2 flex flex-wrap gap-2">
@@ -495,6 +503,9 @@ export function AdminPanel({ standalone = false }: { standalone?: boolean }) {
                         WhatsApp: <span className="text-[var(--text)]">{w.whatsapp}</span>{w.email ? <> • Email: <span className="text-[var(--text)]">{w.email}</span></> : null} • {w.address}
                         <br />Round {w.round_number} • Spin #{w.spin_number} • {fmtTime(w.created_at)}
                       </p>
+                      <p className="mt-1 text-xs text-[var(--dim)]">
+                        TID: <span className="font-semibold text-[var(--text)]">{w.easypaisa_tid ?? "—"}</span>
+                      </p>
                       {w.payment_screenshot ? (
                         <a
                           href={w.payment_screenshot}
@@ -531,6 +542,11 @@ export function AdminPanel({ standalone = false }: { standalone?: boolean }) {
                       <p className="mt-1 text-xs text-[var(--dim)]">
                         {e.is_free_spin ? "Played with a free spin" : "Paid spin"}{e.email ? ` • ${e.email}` : ""} • Round {e.round_number} • Spin #{e.spin_number} • {fmtTime(e.created_at)}
                       </p>
+                      {!e.is_free_spin && (
+                        <p className="mt-1 text-xs text-[var(--dim)]">
+                          TID: <span className="font-semibold text-[var(--text)]">{e.easypaisa_tid ?? "—"}</span>
+                        </p>
+                      )}
                       {e.payment_screenshot ? (
                         <a
                           href={e.payment_screenshot}

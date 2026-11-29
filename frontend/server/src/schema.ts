@@ -25,7 +25,7 @@ export const campaignState = sqliteTable("campaign_state", {
   // How a paid spin's payment screenshot is accepted:
   //  "manual" (default) — the player's submitted screenshot waits in
   //    payment_attempts until the owner verifies it against the real
-  //    Easypaisa payment, then that payment unlocks exactly one spin.
+  //    JazzCash payment, then that payment unlocks exactly one spin.
   //  "auto" — screenshot format + never-used-before checks only
   //    (convenience mode).
   tidVerification: text("tid_verification", { enum: ["manual", "auto"] })
@@ -42,11 +42,14 @@ export const campaignState = sqliteTable("campaign_state", {
 // stays on record. (The DB column is plain TEXT — the enum lives in
 // Drizzle.)
 //
-// Payment proof is the screenshot, not a typed TID: Easypaisa gives
-// the sender and the receiver different Transaction IDs for the same
-// payment, so a TID can never be matched. easypaisaTid stays only for
-// old rows; new rows carry paymentScreenshot + screenshotHash (the
-// SHA-256 of the image bytes — one screenshot buys exactly one spin).
+// Payment proof is the 10 to 12-digit JazzCash Transaction ID AND a
+// screenshot of the payment: JazzCash gives the sender and the
+// receiver different Transaction IDs for the same payment, so a TID
+// alone can never be matched — the screenshot is the proof the owner
+// checks, and the TID is kept on record beside it. New rows carry
+// both easypaisaTid and paymentScreenshot + screenshotHash (the
+// SHA-256 of the image bytes — one screenshot buys exactly one spin),
+// plus paymentMethod ("jazzcash" — the only method now).
 export const paymentAttempts = sqliteTable("payment_attempts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   playerName: text("player_name").notNull(),
@@ -54,6 +57,7 @@ export const paymentAttempts = sqliteTable("payment_attempts", {
   email: text("email"),
   address: text("address").notNull(),
   easypaisaTid: text("easypaisa_tid"),
+  paymentMethod: text("payment_method"),
   paymentScreenshot: text("payment_screenshot"),
   screenshotHash: text("screenshot_hash"),
   status: text("status", { enum: ["pending", "verified", "used", "rejected"] })
@@ -73,6 +77,7 @@ export const spins = sqliteTable("spins", {
   email: text("email"),
   address: text("address").notNull(),
   easypaisaTid: text("easypaisa_tid"),
+  paymentMethod: text("payment_method"),
   paymentScreenshot: text("payment_screenshot"),
   paymentAttemptId: integer("payment_attempt_id"),
   isFreeSpin: integer("is_free_spin", { mode: "boolean" })
