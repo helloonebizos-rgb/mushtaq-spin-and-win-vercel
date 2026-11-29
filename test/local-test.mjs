@@ -40,6 +40,21 @@ const OTHER_WHATSAPP = "03007654321";
 const TEST_CODE = "TESTCODE123";
 const TEST_PIN = "123456";
 
+// Test payment screenshots: the server validates the data-URL shape
+// (image/jpeg or image/png, base64, <= 500 KB decoded) and the SHA-256
+// of the bytes — it does not decode pixels, so small synthetic payloads
+// stand in for real compressed photos here. Each helper makes a
+// distinct screenshot so duplicate detection can be tested.
+const shot = (n) =>
+  "data:image/jpeg;base64," +
+  Buffer.from(`fake-payment-screenshot-${n}-` + "x".repeat(120)).toString("base64");
+const SHOT_A = shot("A");
+const SHOT_B = shot("B");
+const SHOT_C = shot("C");
+const SHOT_D = shot("D");
+const OVERSIZED_SHOT =
+  "data:image/jpeg;base64," + Buffer.alloc(600 * 1024, 7).toString("base64");
+
 let passed = 0;
 let failed = 0;
 const failures = [];
@@ -147,18 +162,18 @@ async function main() {
     return { status: r.status, body: await r.json().catch(() => null) };
   };
 
-  // Helper: full paid-spin flow for one TID (submit -> pending -> verify -> spin).
-  const paidSpin = async (tid, overrides = {}) => {
-    const args = { ...PLAYER, easypaisa_tid: tid, ...overrides };
+  // Helper: full paid-spin flow for one screenshot (submit -> pending -> verify -> spin).
+  const paidSpin = async (screenshot, overrides = {}) => {
+    const args = { ...PLAYER, payment_screenshot: screenshot, ...overrides };
     const first = await post("spin", args);
-    check(`spin ${tid} -> payment_pending`, first.status === 200 && first.body.data?.result === "payment_pending", JSON.stringify(first.body));
+    check(`spin ${screenshot.slice(-12)} -> payment_pending`, first.status === 200 && first.body.data?.result === "payment_pending", JSON.stringify(first.body));
     const pend = await post("adminPendingPayments", { pin: TEST_PIN });
-    const attempt = pend.body.data?.pending?.find((p) => p.easypaisa_tid === tid);
-    check(`adminPendingPayments lists ${tid}`, !!attempt);
+    const attempt = pend.body.data?.pending?.find((p) => p.whatsapp === args.whatsapp);
+    check(`adminPendingPayments lists ${args.whatsapp} with screenshot`, !!attempt && attempt.payment_screenshot === screenshot, JSON.stringify(pend.body.data?.pending));
     const verify = await post("adminVerifyPayment", { pin: TEST_PIN, attempt_id: attempt?.id });
-    check(`adminVerifyPayment ${tid}`, verify.status === 200 && verify.body.data?.ok === true, JSON.stringify(verify.body));
-    const status = await post("checkPaymentStatus", { whatsapp: args.whatsapp, easypaisa_tid: tid });
-    check(`checkPaymentStatus ${tid} -> verified`, status.body.data?.status === "verified", JSON.stringify(status.body));
+    check(`adminVerifyPayment ${args.whatsapp}`, verify.status === 200 && verify.body.data?.ok === true, JSON.stringify(verify.body));
+    const status = await post("checkPaymentStatus", { whatsapp: args.whatsapp });
+    check(`checkPaymentStatus ${args.whatsapp} -> verified`, status.body.data?.status === "verified", JSON.stringify(status.body));
     const played = await post("spin", args);
     return played;
   };
@@ -192,13 +207,17 @@ async function main() {
   check("getState fresh -> recent_winners []", state0.status === 200 && Array.isArray(state0.body.data?.recent_winners) && state0.body.data.recent_winners.length === 0);
   const free0 = await post("checkFreeSpins", { whatsapp: PLAYER.whatsapp });
   check("checkFreeSpins new number -> 0", free0.body.data?.balance === 0);
-  const badTid = await post("spin", { ...PLAYER, easypaisa_tid: "11234" });
-  check("spin 5-digit TID -> 400, 11-digit error", badTid.status === 400 && /11-digit/.test(badTid.body.error || ""), JSON.stringify(badTid.body));
-  const badEmail = await post("spin", { ...PLAYER, easypaisa_tid: "11122233344", email: "not-an-email" });
+  const noShot = await post("spin", { ...PLAYER });
+  check("spin without screenshot -> 400, screenshot required", noShot.status === 400 && /screenshot/i.test(noShot.body.error || ""), JSON.stringify(noShot.body));
+  const badShot = await post("spin", { ...PLAYER, payment_screenshot: "data:text/plain;base64,SGVsbG8=" });
+  check("spin non-image screenshot -> 400", badShot.status === 400 && /not a photo/i.test(badShot.body.error || ""), JSON.stringify(badShot.body));
+  const bigShot = await post("spin", { ...PLAYER, payment_screenshot: OVERSIZED_SHOT });
+  check("spin oversized screenshot -> 400 too large", bigShot.status === 400 && /too large/i.test(bigShot.body.error || ""), JSON.stringify(bigShot.body));
+  const badEmail = await post("spin", { ...PLAYER, payment_screenshot: SHOT_A, email: "not-an-email" });
   check("spin invalid email -> 400", badEmail.status === 400 && /valid email/.test(badEmail.body.error || ""));
-  const badAddr = await post("spin", { ...PLAYER, easypaisa_tid: "11122233344", address: "short" });
+  const badAddr = await post("spin", { ...PLAYER, payment_screenshot: SHOT_A, address: "short" });
   check("spin short address -> 400", badAddr.status === 400);
-  const badName = await post("spin", { ...PLAYER, easypaisa_tid: "11122233344", player_name: "A" });
+  const badName = await post("spin", { ...PLAYER, payment_screenshot: SHOT_A, player_name: "A" });
   check("spin 1-char name -> 400", badName.status === 400);
 
   console.log("== admin setup ==");
@@ -218,32 +237,32 @@ async function main() {
   check("adminSetupPin twice -> 400 already set", setupAgain.status === 400 && /already set/.test(setupAgain.body.error || ""));
 
   console.log("== paid spin 1 (verify -> spin) ==");
-  const played1 = await paidSpin("11122233344");
+  const played1 = await paidSpin(SHOT_A);
   check(
-    "spin verified TID -> spin_number 1, 3 symbols",
+    "spin verified payment -> spin_number 1, 3 symbols",
     played1.status === 200 && played1.body.data?.spin_number === 1 && played1.body.data?.symbols?.length === 3,
     JSON.stringify(played1.body),
   );
-  const used1 = await post("checkPaymentStatus", { whatsapp: PLAYER.whatsapp, easypaisa_tid: "11122233344" });
+  const used1 = await post("checkPaymentStatus", { whatsapp: PLAYER.whatsapp });
   check("checkPaymentStatus after spin -> used", used1.body.data?.status === "used");
-  const replay = await post("spin", { ...PLAYER, easypaisa_tid: "11122233344" });
-  check("re-spin same TID -> already used error", replay.status === 400 && /already been used/.test(replay.body.error || ""));
+  const replay = await post("spin", { ...PLAYER, payment_screenshot: SHOT_A });
+  check("re-spin same screenshot -> already used error", replay.status === 400 && /already been used/.test(replay.body.error || ""));
 
-  console.log("== TID binding ==");
-  const first2 = await post("spin", { ...PLAYER, easypaisa_tid: "22233344455" });
-  check("spin TID 22233344455 -> payment_pending", first2.body.data?.result === "payment_pending");
-  const wrongNumber = await post("spin", { ...PLAYER, whatsapp: OTHER_WHATSAPP, easypaisa_tid: "22233344455" });
-  check("same TID, different WhatsApp -> TID-belongs error", wrongNumber.status === 400 && /different WhatsApp/.test(wrongNumber.body.error || ""), JSON.stringify(wrongNumber.body));
-  const statusWrong = await post("checkPaymentStatus", { whatsapp: OTHER_WHATSAPP, easypaisa_tid: "22233344455" });
+  console.log("== screenshot binding ==");
+  const first2 = await post("spin", { ...PLAYER, payment_screenshot: SHOT_B });
+  check("spin screenshot B -> payment_pending", first2.body.data?.result === "payment_pending");
+  const wrongNumber = await post("spin", { ...PLAYER, whatsapp: OTHER_WHATSAPP, payment_screenshot: SHOT_B });
+  check("same screenshot, different WhatsApp -> already used error", wrongNumber.status === 400 && /different WhatsApp/.test(wrongNumber.body.error || ""), JSON.stringify(wrongNumber.body));
+  const statusWrong = await post("checkPaymentStatus", { whatsapp: OTHER_WHATSAPP });
   check("checkPaymentStatus from wrong number -> none", statusWrong.body.data?.status === "none");
 
   console.log("== forced bonus -> free spins ==");
   const forceBonus = await post("adminControl", { pin: TEST_PIN, control: "force_bonus_freespin" });
   check("adminControl force_bonus_freespin -> ok", forceBonus.status === 200 && forceBonus.body.data?.ok === true);
   const pend2 = await post("adminPendingPayments", { pin: TEST_PIN });
-  const attempt2 = pend2.body.data?.pending?.find((p) => p.easypaisa_tid === "22233344455");
+  const attempt2 = pend2.body.data?.pending?.find((p) => p.whatsapp === PLAYER.whatsapp);
   await post("adminVerifyPayment", { pin: TEST_PIN, attempt_id: attempt2?.id });
-  const played2 = await post("spin", { ...PLAYER, easypaisa_tid: "22233344455" });
+  const played2 = await post("spin", { ...PLAYER, payment_screenshot: SHOT_B });
   check(
     "forced bonus_freespin -> 3 free spins awarded",
     played2.status === 200 && played2.body.data?.result === "bonus_freespin" && played2.body.data?.free_spins_awarded === 3,
@@ -252,28 +271,28 @@ async function main() {
   const freeAfter = await post("checkFreeSpins", { whatsapp: PLAYER.whatsapp });
   check("checkFreeSpins -> balance 3", freeAfter.body.data?.balance === 3, JSON.stringify(freeAfter.body));
   const freePlay = await post("spin", { ...PLAYER, use_free_spin: true });
-  check("free spin plays without TID", freePlay.status === 200 && ["miss", "near_miss", "bonus_diamond", "bonus_freespin", "product_win"].includes(freePlay.body.data?.result), JSON.stringify(freePlay.body));
+  check("free spin plays without screenshot", freePlay.status === 200 && ["miss", "near_miss", "bonus_diamond", "bonus_freespin", "product_win"].includes(freePlay.body.data?.result), JSON.stringify(freePlay.body));
   const freeAfter2 = await post("checkFreeSpins", { whatsapp: PLAYER.whatsapp });
   check("free spin consumes 1 credit -> balance 2", freeAfter2.body.data?.balance === 2, JSON.stringify(freeAfter2.body));
   const freeNone = await post("spin", { ...PLAYER, whatsapp: OTHER_WHATSAPP, use_free_spin: true });
   check("free spin with no balance -> error", freeNone.status === 400 && /no free spin/.test(freeNone.body.error || ""));
 
   console.log("== reject flow ==");
-  const first3 = await post("spin", { ...PLAYER, easypaisa_tid: "33344455566" });
-  check("spin TID 33344455566 -> payment_pending", first3.body.data?.result === "payment_pending");
+  const first3 = await post("spin", { ...PLAYER, payment_screenshot: SHOT_C });
+  check("spin screenshot C -> payment_pending", first3.body.data?.result === "payment_pending");
   const pend3 = await post("adminPendingPayments", { pin: TEST_PIN });
-  const attempt3 = pend3.body.data?.pending?.find((p) => p.easypaisa_tid === "33344455566");
+  const attempt3 = pend3.body.data?.pending?.find((p) => p.whatsapp === PLAYER.whatsapp);
   const rejected = await post("adminRejectPayment", { pin: TEST_PIN, attempt_id: attempt3?.id });
   check("adminRejectPayment -> ok", rejected.status === 200 && rejected.body.data?.ok === true);
-  const statusRej = await post("checkPaymentStatus", { whatsapp: PLAYER.whatsapp, easypaisa_tid: "33344455566" });
-  check("checkPaymentStatus rejected TID -> rejected", statusRej.body.data?.status === "rejected", JSON.stringify(statusRej.body));
-  const spinRej = await post("spin", { ...PLAYER, easypaisa_tid: "33344455566" });
-  check("spin rejected TID -> could not be verified", spinRej.status === 400 && /could not be verified/.test(spinRej.body.error || ""));
+  const statusRej = await post("checkPaymentStatus", { whatsapp: PLAYER.whatsapp });
+  check("checkPaymentStatus rejected payment -> rejected", statusRej.body.data?.status === "rejected", JSON.stringify(statusRej.body));
+  const spinRej = await post("spin", { ...PLAYER, payment_screenshot: SHOT_C });
+  check("spin rejected payment -> could not be verified", spinRej.status === 400 && /could not be verified/.test(spinRej.body.error || ""));
 
   console.log("== forced product win ==");
   const forceProduct = await post("adminControl", { pin: TEST_PIN, control: "force_product" });
   check("adminControl force_product -> ok", forceProduct.status === 200);
-  const playedWin = await paidSpin("44455566677");
+  const playedWin = await paidSpin(SHOT_D);
   check(
     "forced product win -> 3 identical product symbols + prize name",
     playedWin.status === 200 &&
@@ -300,6 +319,10 @@ async function main() {
   check("adminData paid_spins == 3", data.body.data?.paid_spins === 3, JSON.stringify(data.body.data));
   check("adminData tid_verification == manual", data.body.data?.tid_verification === "manual");
   check("adminData outstanding_free_spins == 2", data.body.data?.outstanding_free_spins === 2, JSON.stringify(data.body.data));
+  const paidEntry = (data.body.data?.entries || []).find((e) => !e.is_free_spin);
+  check("adminData paid entry carries its payment screenshot", typeof paidEntry?.payment_screenshot === "string" && paidEntry.payment_screenshot.startsWith("data:image/jpeg;base64,"), JSON.stringify(paidEntry));
+  const freeEntry = (data.body.data?.entries || []).find((e) => e.is_free_spin);
+  check("adminData free-spin entry has no payment screenshot", freeEntry?.payment_screenshot === null || freeEntry?.payment_screenshot === undefined, JSON.stringify(freeEntry));
   const wrongPin = await post("adminData", { pin: "000000" });
   check("adminData wrong PIN -> 400", wrongPin.status === 400 && /Wrong admin PIN/.test(wrongPin.body.error || ""));
   const badLimit = await post("adminData", { pin: TEST_PIN, limit: 500 });
@@ -321,8 +344,8 @@ async function main() {
   check("unknown action -> 400 Unknown action", unknown.status === 400 && /Unknown action/.test(unknown.body.error || ""));
   const malformed = await postRaw("{not json");
   check("malformed JSON -> 400 Invalid request", malformed.status === 400 && /Invalid request/.test(malformed.body?.error || ""));
-  const shortTid = await post("checkPaymentStatus", { whatsapp: PLAYER.whatsapp, easypaisa_tid: "12345" });
-  check("checkPaymentStatus 5-digit TID -> none", shortTid.body.data?.status === "none");
+  const unknownNumber = await post("checkPaymentStatus", { whatsapp: "03009998888" });
+  check("checkPaymentStatus unknown number -> none", unknownNumber.body.data?.status === "none");
 
   console.log("== admin lockout (last — it locks the DB) ==");
   for (let i = 1; i <= 4; i++) {

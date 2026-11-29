@@ -6,12 +6,13 @@ Supabase Postgres. **No card is needed anywhere**: Vercel Hobby is
 free without a card, and Supabase's free tier is free without a card.
 
 - Game: `GET /` — 3-reel slot machine, Rs 100 per spin via Easypaisa
-  **03204188091**, 11-digit TID, manual owner verification by default.
+  **03204188091**, payment-screenshot proof, manual owner verification by default.
 - Admin: `GET /admin.html` — separate page, PIN-gated, never linked
   from the game page. Give its URL only to the owner.
 - Health check: `GET /health` returns `{"ok": true}`.
 - The controlled winner system (1 product win per 1000 spins, 1 bonus
-  per 100-spin block), free-spin credits, TID-to-WhatsApp binding and
+  per 100-spin block), free-spin credits, payment-screenshot proof
+  (one screenshot = one spin, same screenshot cannot pay twice) and
   the 5-wrong-PIN = 10-minute lockout all run server-side, inside real
   Postgres transactions.
 - All 106 products are included (`public/assets/`, `api/lib/catalog.js`).
@@ -32,7 +33,8 @@ free without a card, and Supabase's free tier is free without a card.
 
 The game logic (`api/lib/actions-logic.js`) is a faithful port of the
 standalone `server.js`: same validation (name 2–60, WhatsApp 10–20,
-email, address 8–300, TID exactly 11 digits, PIN 6–12), same error
+email, address 8–300, payment screenshot (JPEG/PNG data URL, max
+500 KB decoded), PIN 6–12), same error
 messages, same rules. The only real differences are `async/await`,
 `$1`-style query parameters, and `Number()` coercions for Postgres
 BIGINT values (Postgres returns them as strings).
@@ -156,20 +158,20 @@ first successful deploy:
    lever and PAY button render; page is fast, no horizontal scroll.
 2. Tap **PAY Rs 100 & PLAY** → the payment popup opens with the
    Easypaisa number **03204188091** and a working Copy Number button.
-3. Submit a real Rs 100 payment's details (real TID) → the green
+3. Submit a real Rs 100 payment's details with its payment screenshot → the green
    "Payment received — waiting for verification" box appears.
 4. In the admin page (PIN), the payment appears at the top of the
    Payment Verification queue with name, WhatsApp, email, address
-   and TID.
+   and the screenshot thumbnail (tap to open full size).
 5. Tap **Verify** → within about 6 seconds the player's popup closes
    by itself and the button becomes **SPIN NOW** — no refresh.
 6. Tap **SPIN NOW** → the reels spin with sound and land on the
-   correct message. The same TID now shows as used: submitting it
+   correct message. The same screenshot now shows as used: submitting it
    again must be rejected with the "already been used" message.
 7. Submit another payment and tap **Reject** in admin → the player
-   sees the red "Payment not received" notice; that TID can never spin.
-8. Submit the same TID from a *different* WhatsApp number → a clear
-   error that the TID belongs to another number; status checks from
+   sees the red "Payment not received" notice; that payment can never spin.
+8. Submit the same screenshot from a *different* WhatsApp number → a clear
+   error that the screenshot was already used; status checks from
    the wrong number show nothing.
 9. Force a bonus from the admin test controls (or win one naturally)
    → free-spin balance increases; **I have a FREE spin** plays a spin
@@ -215,11 +217,11 @@ first successful deploy:
 - **Vercel Hobby functions time out after 10 seconds.** Every action
   here is a few milliseconds of database work, so this is not a
   practical limit — but a very slow database connection could time
-  out a single spin attempt. The player can simply retry; a TID is
+  out a single spin attempt. The player can simply retry; a payment is
   only marked used *after* a spin is recorded, so a timed-out attempt
   never eats a payment.
 - **Vercel functions are stateless** — that is why the database holds
-  all state (rounds, TIDs, PIN, credits). Nothing is kept in memory
+  all state (rounds, payments, PIN, credits). Nothing is kept in memory
   between requests.
 - **Never run "Reset All Data" on the live database** — it deletes
   every spin, payment attempt and free-spin credit. It exists only for

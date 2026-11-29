@@ -5,11 +5,18 @@
 // same error messages (the client shows them to the player, so every
 // message stays plain English), same business rules:
 //
-//   - Rs 100 per spin, Easypaisa 03204188091, TID exactly 11 digits.
-//   - Manual TID verification ON by default: a spin only unlocks
-//     after the owner presses Verify in admin; Reject blocks the TID.
-//   - One TID = one spin, ever. A TID is bound to the WhatsApp number
-//     that submitted it; another number gets a clear error.
+//   - Rs 100 per spin, Easypaisa 03204188091, pay first then spin.
+//   - Payment proof is a PHOTO (screenshot) of the Rs 100 payment,
+//     not a typed TID: Easypaisa gives the sender and the receiver
+//     different Transaction IDs for the same payment, so a TID can
+//     never be matched against the owner's statement. The player
+//     uploads the payment screenshot; the owner checks it against
+//     the real Rs 100 in their own Easypaisa account (amount, time,
+//     sender number) and taps Verify. One screenshot = one spin,
+//     ever; the same screenshot from a different WhatsApp number is
+//     rejected. Manual verification ON by default: a spin only
+//     unlocks after the owner presses Verify in admin; Reject blocks
+//     the payment.
 //   - Controlled winner system: 1 product win per 1000-spin round
 //     (secret position 501–1000), 1 bonus per 100-spin block
 //     (3 Diamond = 1 free spin, 3 Free Spins = 3 free spins).
@@ -46,6 +53,74 @@ function checkStr(value, min, max, message) {
   return s;
 }
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// --- Payment-screenshot validation + storage -----------------------------
+// A payment screenshot arrives as a data URL (the player page compresses
+// the photo to a JPEG, max 1200px wide, quality 0.8, before sending).
+// The server still enforces its own limits: image data URLs only,
+// at most 500 KB of decoded image bytes. The SHA-256 of the image bytes
+// is stored beside it so the same screenshot can never buy a second
+// spin from a different WhatsApp number.
+const MAX_SCREENSHOT_BYTES = 500 * 1024;
+const SCREENSHOT_RE = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/;
+
+function parseScreenshot(value) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(
+      "Please add a screenshot of your Rs 100 payment — a photo of the payment confirmation. No screenshot, no spin.",
+    );
+  }
+  const m = SCREENSHOT_RE.exec(value.trim());
+  if (!m) {
+    throw new Error(
+      "That file is not a photo — please upload a JPG or PNG screenshot of your Rs 100 payment.",
+    );
+  }
+  let bytes;
+  try {
+    bytes = Buffer.from(m[2], "base64");
+  } catch {
+    throw new Error(
+      "That screenshot could not be read — please try uploading the photo again.",
+    );
+  }
+  if (bytes.length === 0) {
+    throw new Error(
+      "That screenshot could not be read — please try uploading the photo again.",
+    );
+  }
+  if (bytes.length > MAX_SCREENSHOT_BYTES) {
+    throw new Error(
+      "That screenshot is too large — please use a smaller photo (under 500 KB).",
+    );
+  }
+  const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+  return { dataUrl: value.trim(), hash };
+}
+
+// --- Payment-screenshot columns (migration 0007) -------------------------
+// The screenshot columns may not exist yet on a database whose owner
+// has not run migration 0007. The game must keep working there: a
+// payment is still recorded and verified, only the screenshot itself
+// is not stored and the same-screenshot check is skipped. A probe
+// (cached per process) decides which shape to use; every statement
+// that names the new columns goes through it.
+let screenshotCols = null; // null = not probed yet
+async function screenshotColumnsExist(db) {
+  if (screenshotCols !== null) return screenshotCols;
+  try {
+    await db.query(
+      "SELECT payment_screenshot, screenshot_hash FROM payment_attempts LIMIT 0",
+    );
+    await db.query("SELECT payment_screenshot, payment_attempt_id FROM spins LIMIT 0");
+    screenshotCols = true;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "";
+    if (e?.code === "42703" || /does not exist/i.test(msg)) screenshotCols = false;
+    else throw e;
+  }
+  return screenshotCols;
+}
 
 // --- Controlled winner system state ---------------------------------------
 async function loadState(db) {
@@ -154,7 +229,8 @@ function toPaymentAttemptRow(r) {
     whatsapp: r.whatsapp,
     email: r.email,
     address: r.address,
-    easypaisa_tid: r.easypaisa_tid,
+    easypaisa_tid: r.easypaisa_tid ?? null,
+    payment_screenshot: r.payment_screenshot ?? null,
     status: r.status,
     created_at: new Date(Number(r.created_at)).toISOString(),
   };
@@ -169,7 +245,8 @@ function toSpinRow(r) {
     whatsapp: r.whatsapp,
     email: r.email,
     address: r.address,
-    easypaisa_tid: r.easypaisa_tid,
+    easypaisa_tid: r.easypaisa_tid ?? null,
+    payment_screenshot: r.payment_screenshot ?? null,
     is_free_spin: Number(r.is_free_spin) === 1,
     result: r.result,
     symbols: JSON.parse(r.symbols),
@@ -211,36 +288,19 @@ async function checkFreeSpins(db, args) {
 }
 
 async function checkPaymentStatus(db, args) {
+  // Payment status is keyed on the WhatsApp number that submitted it:
+  // one number has at most one payment waiting at a time, and the
+  // screenshot (not a TID) is the payment proof, so there is no TID
+  // to match on. An old easypaisa_tid argument, if a cached page still
+  // sends one, is ignored.
   const whatsapp = checkStr(args.whatsapp, 10, 20, "Please enter a valid WhatsApp number.");
-  const rawTid = typeof args.easypaisa_tid === "string" ? args.easypaisa_tid.trim() : "";
-  if (rawTid.length > 40) throw new Error("Invalid Transaction ID.");
-  const tid = rawTid.replace(/[\s-]/g, "");
-  if (!/^\d{11}$/.test(tid)) return { status: "none" };
   const { rows } = await db.query(
-    "SELECT * FROM payment_attempts WHERE easypaisa_tid = $1",
-    [tid],
+    "SELECT * FROM payment_attempts WHERE whatsapp = $1 ORDER BY id DESC LIMIT 1",
+    [whatsapp],
   );
   const attempt = rows[0];
-  // A TID's status is only revealed to the WhatsApp number that submitted it.
-  if (attempt && attempt.whatsapp === whatsapp) {
-    if (attempt.status === "pending" || attempt.status === "verified") {
-      const used = await db.query(
-        "SELECT id FROM spins WHERE easypaisa_tid = $1 LIMIT 1",
-        [tid],
-      );
-      if (used.rows[0]) return { status: "used" };
-    }
-    return { status: attempt.status };
-  }
-  if (!attempt) {
-    // No verification row (e.g. auto mode): a played spin means it was used.
-    const used = await db.query(
-      "SELECT id FROM spins WHERE easypaisa_tid = $1 LIMIT 1",
-      [tid],
-    );
-    if (used.rows[0]) return { status: "used" };
-  }
-  return { status: "none" };
+  if (!attempt) return { status: "none" };
+  return { status: attempt.status };
 }
 
 async function spin(db, args) {
@@ -265,24 +325,40 @@ async function spin(db, args) {
   if (typeof useFreeSpin !== "boolean") {
     throw new Error("Invalid request — please try again.");
   }
-  let tidRaw = "";
-  if (args.easypaisa_tid !== undefined && args.easypaisa_tid !== null) {
-    if (typeof args.easypaisa_tid !== "string") throw new Error("Invalid Transaction ID.");
-    tidRaw = args.easypaisa_tid.trim();
-    if (tidRaw.length > 40) throw new Error("Invalid Transaction ID.");
-  }
-  return db.tx((txdb) => spinInTx(txdb, { playerName, whatsapp, email, address, tidRaw, useFreeSpin }));
+  // Payment proof is the screenshot, not a TID (an old cached page may
+  // still send easypaisa_tid — it is ignored).
+  const screenshotRaw =
+    typeof args.payment_screenshot === "string" ? args.payment_screenshot : undefined;
+  // Probe the migration-0007 screenshot columns OUTSIDE the transaction:
+  // a failed probe inside a transaction would poison it (Postgres
+  // aborts the whole transaction on any error). The result is cached
+  // per process.
+  const hasScreenshotCols = await screenshotColumnsExist(db);
+  return db.tx((txdb) =>
+    spinInTx(txdb, {
+      playerName,
+      whatsapp,
+      email,
+      address,
+      screenshotRaw,
+      useFreeSpin,
+      hasScreenshotCols,
+    }),
+  );
 }
 
-async function spinInTx(db, { playerName, whatsapp, email, address, tidRaw, useFreeSpin }) {
+async function spinInTx(
+  db,
+  { playerName, whatsapp, email, address, screenshotRaw, useFreeSpin, hasScreenshotCols },
+) {
   const state = await loadState(db);
   const creditRes = await db.query(
     "SELECT * FROM free_spin_credits WHERE whatsapp = $1",
     [whatsapp],
   );
   const creditRow = creditRes.rows[0] || null;
-  let tid = null;
   let verifiedAttemptId = null;
+  let screenshot = null;
 
   if (useFreeSpin) {
     if (!creditRow || Number(creditRow.balance) < 1) {
@@ -291,40 +367,119 @@ async function spinInTx(db, { playerName, whatsapp, email, address, tidRaw, useF
       );
     }
   } else {
-    tid = tidRaw.replace(/[\s-]/g, "");
-    if (!/^\d{11}$/.test(tid)) {
-      throw new Error(
-        "Invalid Easypaisa Transaction ID — enter the 11-digit Transaction ID from the payment SMS. A wrong or incomplete TID will not play a spin.",
+    // The screenshot is the payment proof: required, a real photo, and
+    // at most 500 KB. The client compresses before sending; the server
+    // enforces the same limits so a forged request cannot skip them.
+    screenshot = parseScreenshot(screenshotRaw);
+    if (hasScreenshotCols) {
+      // One screenshot = one spin, ever: the same photo submitted with
+      // a different WhatsApp number is dead on arrival — and a photo
+      // that already bought a spin can never buy a second one, even
+      // from the same number.
+      const dup = await db.query(
+        "SELECT whatsapp, status FROM payment_attempts WHERE screenshot_hash = $1 LIMIT 1",
+        [screenshot.hash],
       );
-    }
-    // One TID = one spin, ever.
-    const used = await db.query(
-      "SELECT id FROM spins WHERE easypaisa_tid = $1 LIMIT 1",
-      [tid],
-    );
-    if (used.rows[0]) {
-      throw new Error(
-        "This Transaction ID has already been used — each TID gives only ONE spin. Please make a new payment and enter its new TID.",
-      );
+      if (dup.rows[0] && dup.rows[0].whatsapp !== whatsapp) {
+        throw new Error(
+          "This payment screenshot has already been used with a different WhatsApp number — each payment gives only one spin. Please make a new payment and send its new screenshot.",
+        );
+      }
+      if (dup.rows[0] && dup.rows[0].whatsapp === whatsapp && dup.rows[0].status === "used") {
+        throw new Error(
+          "This payment has already been used — each payment gives only one spin. Please make a new payment and send its new screenshot.",
+        );
+      }
     }
     if (state.tid_verification === "manual") {
+      // One number, one waiting payment: the latest attempt for this
+      // number decides what happens next. Whether the submitted
+      // screenshot IS that attempt's payment is decided by its hash —
+      // a different screenshot is a different payment.
       const attemptRes = await db.query(
-        "SELECT * FROM payment_attempts WHERE easypaisa_tid = $1",
-        [tid],
+        "SELECT * FROM payment_attempts WHERE whatsapp = $1 ORDER BY id DESC LIMIT 1",
+        [whatsapp],
       );
       const attempt = attemptRes.rows[0] || null;
-      if (attempt && attempt.whatsapp !== whatsapp) {
-        throw new Error(
-          "This Transaction ID was submitted with a different WhatsApp number. Please enter the same WhatsApp number you used when you submitted the payment, or make a new payment and use its new TID.",
-        );
-      }
-      if (!attempt) {
-        // First sight of this TID: record it for the owner, then wait.
-        // A normal waiting state, NOT an error.
-        await db.query(
-          "INSERT INTO payment_attempts (player_name, whatsapp, email, address, easypaisa_tid, status, created_at) VALUES ($1, $2, $3, $4, $5, 'pending', $6)",
-          [playerName, whatsapp, email, address, tid, Date.now()],
-        );
+      const sameShot =
+        hasScreenshotCols && attempt !== null && attempt.screenshot_hash === screenshot.hash;
+      if (attempt && sameShot) {
+        if (attempt.status === "pending") {
+          // Still waiting for the owner — same friendly waiting
+          // result, never a red error.
+          return {
+            result: "payment_pending",
+            symbols: [],
+            prize_product_name: null,
+            free_spins_awarded: 0,
+            free_spin_balance: creditRow ? Number(creditRow.balance) : 0,
+            spin_number: 0,
+            round_number: Number(state.round_number),
+            spins_left_in_round: ROUND_SIZE - Number(state.spins_in_round),
+          };
+        }
+        if (attempt.status === "verified") {
+          verifiedAttemptId = Number(attempt.id);
+        } else if (attempt.status === "used") {
+          throw new Error(
+            "This payment has already been used — each payment gives only one spin. Please make a new payment and send its new screenshot.",
+          );
+        } else if (attempt.status === "rejected") {
+          throw new Error(
+            "Your payment could not be verified — we did not receive an Rs 100 payment. Please check your payment and send the correct screenshot, or make a new payment and use its new screenshot.",
+          );
+        }
+      } else if (attempt && attempt.status === "pending") {
+        // A different screenshot while one is still waiting: the
+        // player corrected the proof — replace it on the pending
+        // attempt instead of opening a second one.
+        if (hasScreenshotCols) {
+          await db.query(
+            "UPDATE payment_attempts SET payment_screenshot = $1, screenshot_hash = $2 WHERE id = $3",
+            [screenshot.dataUrl, screenshot.hash, attempt.id],
+          );
+        }
+        return {
+          result: "payment_pending",
+          symbols: [],
+          prize_product_name: null,
+          free_spins_awarded: 0,
+          free_spin_balance: creditRow ? Number(creditRow.balance) : 0,
+          spin_number: 0,
+          round_number: Number(state.round_number),
+          spins_left_in_round: ROUND_SIZE - Number(state.spins_in_round),
+        };
+      } else if (attempt && attempt.status === "verified") {
+        // The payment for this number is already verified — the spin
+        // unlocks with it.
+        verifiedAttemptId = Number(attempt.id);
+      } else {
+        // No usable attempt: none yet, or the last payment was used
+        // or rejected. Record this screenshot as a new payment and
+        // wait for the owner. A normal waiting state, NOT an error.
+        if (hasScreenshotCols) {
+          await db.query(
+            "INSERT INTO payment_attempts (player_name, whatsapp, email, address, payment_screenshot, screenshot_hash, status, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)",
+            [
+              playerName,
+              whatsapp,
+              email,
+              address,
+              screenshot.dataUrl,
+              screenshot.hash,
+              Date.now(),
+            ],
+          );
+        } else {
+          // Database without migration 0007: record the payment
+          // without the screenshot so verification still works.
+          // easypaisa_tid is still NOT NULL there, so the row carries
+          // the marker 'screenshot' — the proof is the photo, not a TID.
+          await db.query(
+            "INSERT INTO payment_attempts (player_name, whatsapp, email, address, easypaisa_tid, status, created_at) VALUES ($1, $2, $3, $4, 'screenshot', 'pending', $5)",
+            [playerName, whatsapp, email, address, Date.now()],
+          );
+        }
         return {
           result: "payment_pending",
           symbols: [],
@@ -336,29 +491,31 @@ async function spinInTx(db, { playerName, whatsapp, email, address, tidRaw, useF
           spins_left_in_round: ROUND_SIZE - Number(state.spins_in_round),
         };
       }
-      if (attempt.status === "used") {
-        throw new Error(
-          "This Transaction ID has already been used — each TID gives only ONE spin. Please make a new payment and enter its new TID.",
+    } else {
+      // Auto mode: the payment is accepted at once (the owner switched
+      // verification off). The screenshot is still recorded for the
+      // record, and the attempt is marked used when the spin plays.
+      if (hasScreenshotCols) {
+        const ins = await db.query(
+          "INSERT INTO payment_attempts (player_name, whatsapp, email, address, payment_screenshot, screenshot_hash, status, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'verified', $7) RETURNING id",
+          [
+            playerName,
+            whatsapp,
+            email,
+            address,
+            screenshot.dataUrl,
+            screenshot.hash,
+            Date.now(),
+          ],
         );
-      }
-      if (attempt.status === "rejected") {
-        throw new Error(
-          "Your payment could not be verified — we did not receive an Rs 100 payment for this TID. Please check your payment and enter the correct TID, or make a new payment and use its new TID.",
+        verifiedAttemptId = Number(ins.rows[0].id);
+      } else {
+        const ins = await db.query(
+          "INSERT INTO payment_attempts (player_name, whatsapp, email, address, easypaisa_tid, status, created_at) VALUES ($1, $2, $3, $4, 'screenshot', 'verified', $5) RETURNING id",
+          [playerName, whatsapp, email, address, Date.now()],
         );
+        verifiedAttemptId = Number(ins.rows[0].id);
       }
-      if (attempt.status === "pending") {
-        return {
-          result: "payment_pending",
-          symbols: [],
-          prize_product_name: null,
-          free_spins_awarded: 0,
-          free_spin_balance: creditRow ? Number(creditRow.balance) : 0,
-          spin_number: 0,
-          round_number: Number(state.round_number),
-          spins_left_in_round: ROUND_SIZE - Number(state.spins_in_round),
-        };
-      }
-      verifiedAttemptId = Number(attempt.id);
     }
   }
 
@@ -393,25 +550,49 @@ async function spinInTx(db, { playerName, whatsapp, email, address, tidRaw, useF
   const prevBalance = creditRow ? Number(creditRow.balance) : 0;
   const newBalance = prevBalance - (useFreeSpin ? 1 : 0) + decided.freeSpins;
 
-  await db.query(
-    "INSERT INTO spins (round_number, spin_number, player_name, whatsapp, email, address, easypaisa_tid, is_free_spin, result, symbols, prize_product_id, prize_product_name, free_spins_awarded, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-    [
-      Number(state.round_number),
-      spinNumber,
-      playerName,
-      whatsapp,
-      email,
-      address,
-      useFreeSpin ? null : tid,
-      useFreeSpin ? 1 : 0,
-      result,
-      JSON.stringify(decided.symbols),
-      decided.prizeId,
-      decided.prizeName,
-      decided.freeSpins,
-      Date.now(),
-    ],
-  );
+  if (hasScreenshotCols) {
+    await db.query(
+      "INSERT INTO spins (round_number, spin_number, player_name, whatsapp, email, address, easypaisa_tid, payment_screenshot, payment_attempt_id, is_free_spin, result, symbols, prize_product_id, prize_product_name, free_spins_awarded, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+      [
+        Number(state.round_number),
+        spinNumber,
+        playerName,
+        whatsapp,
+        email,
+        address,
+        null,
+        useFreeSpin ? null : (screenshot?.dataUrl ?? null),
+        useFreeSpin ? null : verifiedAttemptId,
+        useFreeSpin ? 1 : 0,
+        result,
+        JSON.stringify(decided.symbols),
+        decided.prizeId,
+        decided.prizeName,
+        decided.freeSpins,
+        Date.now(),
+      ],
+    );
+  } else {
+    await db.query(
+      "INSERT INTO spins (round_number, spin_number, player_name, whatsapp, email, address, easypaisa_tid, is_free_spin, result, symbols, prize_product_id, prize_product_name, free_spins_awarded, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+      [
+        Number(state.round_number),
+        spinNumber,
+        playerName,
+        whatsapp,
+        email,
+        address,
+        null,
+        useFreeSpin ? 1 : 0,
+        result,
+        JSON.stringify(decided.symbols),
+        decided.prizeId,
+        decided.prizeName,
+        decided.freeSpins,
+        Date.now(),
+      ],
+    );
+  }
   await db.query(
     "UPDATE campaign_state SET round_number = $1, spins_in_round = $2, product_win_spin = $3, bonus_spin_in_block = $4, bonus_kind = $5, force_next = $6 WHERE id = 1",
     [
@@ -576,7 +757,7 @@ async function adminVerifyPayment(db, args) {
     throw new Error("This payment entry was not found — please refresh the list.");
   }
   if (attempt.status === "used") {
-    throw new Error("This TID has already been used — a spin was already played with it.");
+    throw new Error("This payment has already been used — a spin was already played with it.");
   }
   if (attempt.status === "pending") {
     await db.query("UPDATE payment_attempts SET status = 'verified' WHERE id = $1", [
@@ -614,7 +795,7 @@ async function adminRejectPayment(db, args) {
     throw new Error("This payment entry was not found — please refresh the list.");
   }
   if (attempt.status === "used") {
-    throw new Error("This TID has already been used for a spin — it cannot be rejected.");
+    throw new Error("This payment has already been used for a spin — it cannot be rejected.");
   }
   if (attempt.status === "verified") {
     throw new Error("This payment is already verified — it cannot be rejected.");
